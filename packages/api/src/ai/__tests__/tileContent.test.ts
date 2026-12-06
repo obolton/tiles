@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
 import { BODY_ID, getBody } from "doc/body";
 import { insertTile } from "doc/richText/tiles";
+import { element, mention, paragraph } from "doc/test/richText";
 import { appendParagraph, placeTile, writeText } from "doc/test/tiles";
 import { buildLinkMap } from "doc/tiles/link";
 import { buildSectionMap } from "doc/tiles/section";
@@ -58,6 +59,30 @@ describe("resolveTileContents", () => {
     writeText(tile, "Hidden");
 
     expect(resolveTileContents(doc, ["t"])).toEqual([{ id: "t", type: "TEXT", content: "Hidden" }]);
+  });
+
+  test("shows mentions and dates as the links that write them back", () => {
+    const { doc, tiles: map } = tiles();
+    const content = placeTile(map, "t", buildTextMap({})).get("content");
+    if (!(content instanceof Y.XmlFragment)) {
+      throw new Error("Expected a content fragment");
+    }
+    content.insert(0, [
+      paragraph(
+        "Ask ",
+        mention("user-1", "Maya Thornbury"),
+        " by ",
+        element("date", { value: "2026-11-17", time: false }),
+      ),
+    ]);
+
+    expect(resolveTileContents(doc, ["t"])).toEqual([
+      {
+        id: "t",
+        type: "TEXT",
+        content: "Ask [@Maya Thornbury](mention:user-1) by [2026-11-17](date:2026-11-17)",
+      },
+    ]);
   });
 
   test("skips ids missing from the doc", () => {

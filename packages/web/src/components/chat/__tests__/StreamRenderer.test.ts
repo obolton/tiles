@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import StreamRenderer from "../StreamRenderer";
 import type { MessageEvent } from "../types";
 
-function item(listType: "ordered" | "unordered", depth: number): MessageEvent {
+function item(listType: "ordered" | "unordered" | "check", depth: number): MessageEvent {
   return { type: "listitem", listType, depth };
 }
 
@@ -73,6 +73,48 @@ describe("StreamRenderer", () => {
         "<p><strong>a</strong></p><p><strong>b</strong></p>",
       );
     });
+
+    test.each([
+      ["strikethrough", "del"],
+      ["underline", "u"],
+      ["highlight", "mark"],
+      ["superscript", "sup"],
+      ["subscript", "sub"],
+      ["code", "code"],
+    ] as const)("wraps %s text in <%s>", (mark, tag) => {
+      expect(render(["a", { [mark]: true }, "b", { [mark]: false }, "c"])).toBe(
+        `<p>a<${tag}>b</${tag}>c</p>`,
+      );
+    });
+  });
+
+  describe("links", () => {
+    test("renders linked text as a link that opens in a new tab", () => {
+      expect(
+        render(["See ", { link: "https://example.com/doc" }, "the doc", { link: null }, " first"]),
+      ).toBe(
+        '<p>See <a href="https://example.com/doc" target="_blank" rel="noopener noreferrer">the doc</a> first</p>',
+      );
+    });
+
+    test("formats text within a link", () => {
+      expect(render([{ link: "mailto:hello@example.com" }, "Write ", { bold: true }, "now"])).toBe(
+        '<p><a href="mailto:hello@example.com" target="_blank" rel="noopener noreferrer">Write <strong>now</strong></a></p>',
+      );
+    });
+
+    test("ends a link at the next block", () => {
+      expect(render([{ link: "https://example.com" }, "a", { type: "paragraph" }, "b"])).toBe(
+        '<p><a href="https://example.com" target="_blank" rel="noopener noreferrer">a</a></p><p>b</p>',
+      );
+    });
+
+    test.each(["javascript:alert(1)", "data:text/html,hi", "/relative", "not a url"])(
+      "renders the text of a link to %s without the link",
+      (href) => {
+        expect(render(["a ", { link: href }, "b", { link: null }, " c"])).toBe("<p>a b c</p>");
+      },
+    );
   });
 
   describe("headings", () => {
@@ -112,6 +154,12 @@ describe("StreamRenderer", () => {
 
     test("creates an ordered list for the first item", () => {
       expect(render([item("ordered", 0), "a"])).toBe("<ol><li>a</li></ol>");
+    });
+
+    test("renders check list items as an unordered list", () => {
+      expect(render([item("check", 0), "a", item("check", 0), "b"])).toBe(
+        "<ul><li>a</li><li>b</li></ul>",
+      );
     });
 
     test("appends items at the same depth to the same list", () => {

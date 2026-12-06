@@ -116,7 +116,13 @@ function toList(element: Y.XmlElement, listType: ListType): BlockNode {
   return { type: "list", listType, children };
 }
 
-function toInline(element: Y.XmlElement): InlineNode[] {
+/** The inline content of a paragraph or heading element. */
+/** The value that a date is serialized with, which has no time when the time is not shown. */
+export function dateValue(value: string, time: unknown): string {
+  return time === false ? value.slice(0, 10) : value;
+}
+
+export function toInline(element: Y.XmlElement): InlineNode[] {
   const nodes: InlineNode[] = [];
   for (const child of element.toArray()) {
     if (child instanceof Y.XmlText) {
@@ -145,7 +151,7 @@ function toInlineElement(element: Y.XmlElement): InlineNode | null {
       const value = getString(attrs.value) ?? "";
       return {
         type: "date",
-        value: attrs.time === false ? value.slice(0, 10) : value,
+        value: dateValue(value, attrs.time),
         format: TextFormat.NONE,
         theme: getString(attrs.theme) ?? null,
       };

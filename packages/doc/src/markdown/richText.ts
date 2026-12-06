@@ -2,9 +2,9 @@ import type * as Y from "yjs";
 import { fragmentToRichText } from "../richText/serialize";
 import { ListType } from "../types/richText";
 import type { BlockNode, CodeNode, ListItemNode, ListNode, RichText } from "../types/richText";
-import { inlineToMarkdown } from "./inline";
+import { inlineToMarkdown, type InlineMarkdownOptions } from "./inline";
 
-export interface MarkdownOptions {
+export interface MarkdownOptions extends InlineMarkdownOptions {
   /** Renders an embedded tile by id. */
   tile?: (id: string) => string;
 }
@@ -29,9 +29,9 @@ export function fragmentToMarkdown(fragment: Y.XmlFragment, options: MarkdownOpt
 function renderBlock(block: BlockNode, options: MarkdownOptions): string {
   switch (block.type) {
     case "paragraph":
-      return inlineToMarkdown(block.children).trim();
+      return inlineToMarkdown(block.children, options).trim();
     case "heading": {
-      const text = inlineToMarkdown(block.children).trim();
+      const text = inlineToMarkdown(block.children, options).trim();
       return text ? `${"#".repeat(block.level)} ${text}` : "";
     }
     case "quote": {
@@ -66,7 +66,7 @@ function renderListItem(
   const indent = " ".repeat(list.listType === ListType.ORDERED ? marker.length + 1 : 2);
   const [first, ...rest] = item.children;
   const paragraph = first?.type === "paragraph" ? first : null;
-  const head = paragraph ? inlineToMarkdown(paragraph.children).trim() : "";
+  const head = paragraph ? inlineToMarkdown(paragraph.children, options).trim() : "";
   const blocks = paragraph ? rest : item.children;
 
   let output = head ? `${marker} ${head}` : marker;

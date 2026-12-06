@@ -70,6 +70,65 @@ describe("EDIT_STYLE_TOOL", () => {
     expect(map.get("background")).toEqual({ type: "color", color: "#00ff00" });
   });
 
+  describe("text color", () => {
+    const YELLOW = { type: "color", color: "ffffe6e60000" } as const;
+
+    test("gives a tile dark text with a light background", async () => {
+      await EDIT_STYLE_TOOL.function({ ...BASE_ARGS, background: YELLOW }, context);
+
+      expect(getTile(doc, tileId).get("textColor")).toBe("1a1a1a1a1a1a");
+    });
+
+    test("gives a tile light text with a dark background", async () => {
+      await EDIT_STYLE_TOOL.function(
+        { ...BASE_ARGS, background: { type: "color", color: "00003333aaaa" } },
+        context,
+      );
+
+      expect(getTile(doc, tileId).get("textColor")).toBe("ffffffffffff");
+    });
+
+    test("gives a tile text that is readable across a gradient background", async () => {
+      await EDIT_STYLE_TOOL.function(
+        {
+          ...BASE_ARGS,
+          background: {
+            type: "gradient",
+            colorA: "ffffe6e60000",
+            colorB: "ffffffffffff",
+            direction: "VERTICAL",
+          },
+        },
+        context,
+      );
+
+      expect(getTile(doc, tileId).get("textColor")).toBe("1a1a1a1a1a1a");
+    });
+
+    test("keeps the text color that is given with a background", async () => {
+      await EDIT_STYLE_TOOL.function(
+        { ...BASE_ARGS, background: YELLOW, textColor: "00003333aaaa" },
+        context,
+      );
+
+      expect(getTile(doc, tileId).get("textColor")).toBe("00003333aaaa");
+    });
+
+    test("keeps the text color that the tile already has", async () => {
+      getTile(doc, tileId).set("textColor", "8b8b00000000");
+
+      await EDIT_STYLE_TOOL.function({ ...BASE_ARGS, background: YELLOW }, context);
+
+      expect(getTile(doc, tileId).get("textColor")).toBe("8b8b00000000");
+    });
+
+    test("leaves the text color alone without a background", async () => {
+      await EDIT_STYLE_TOOL.function({ ...BASE_ARGS, frame: "CARD" }, context);
+
+      expect(getTile(doc, tileId).get("textColor")).toBeNull();
+    });
+  });
+
   test("resolves the target tile id", async () => {
     await EDIT_STYLE_TOOL.function({ ...BASE_ARGS, id: 5 }, context);
 

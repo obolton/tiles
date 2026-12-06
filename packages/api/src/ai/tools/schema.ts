@@ -67,7 +67,8 @@ export const PositionYSchema = rangedNumber(0, 100).nullable().meta({
 });
 
 const TextColorSchema = ColorSchema.nullable().meta({
-  description: "Text color",
+  description:
+    "Text color. With a background, set a color that is readable on it, or null to have a readable one chosen.",
 });
 
 export const CoordinatesSchema = z

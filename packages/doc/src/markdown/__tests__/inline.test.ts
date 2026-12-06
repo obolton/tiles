@@ -139,6 +139,26 @@ describe("inlineToMarkdown", () => {
   });
 });
 
+describe("inlineToMarkdown with tokens", () => {
+  const nodes: InlineNode[] = [
+    { type: "mention", userId: "user 1", displayName: "Maya [PM]", format: TextFormat.NONE },
+    text(" on "),
+    { type: "date", value: "2026-11-17", format: TextFormat.BOLD },
+    text(": "),
+    { type: "dropdown", dropdownType: "status", value: "Done", format: TextFormat.NONE },
+  ];
+
+  test("renders mentions, dates and dropdowns as links that identify them", () => {
+    expect(inlineToMarkdown(nodes, { tokens: true })).toBe(
+      "[@Maya \\[PM\\]](<mention:user 1>) on **[2026-11-17](date:2026-11-17)**: [Done](dropdown:status)",
+    );
+  });
+
+  test("renders them as plain text by default", () => {
+    expect(inlineToMarkdown(nodes)).toBe("@Maya \\[PM\\] on **2026-11-17**: Done");
+  });
+});
+
 describe("escapeText", () => {
   test("escapes characters that would be read as Markdown", () => {
     expect(escapeText("a\\b`c*d[e]f<g>h~i")).toBe("a\\\\b\\`c\\*d\\[e\\]f\\<g>h\\~i");

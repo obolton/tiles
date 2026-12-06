@@ -1,7 +1,7 @@
-import type { RichTextFormat, RichTextNode } from "doc/richText/events";
+import type { RichTextBlock, RichTextFormat } from "doc/richText/events";
 import type { TileType } from "doc/types/enums";
 
-export type MessageEvent = string | RichTextFormat | RichTextNode;
+export type MessageEvent = string | RichTextFormat | RichTextBlock;
 
 export interface ChatReference {
   readonly id: string;

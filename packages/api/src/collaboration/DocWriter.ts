@@ -83,6 +83,10 @@ export class DocWriter {
     return new YXmlStreamWriter(content, mode, this.origin, range);
   }
 
+  getProperty(tileId: string, key: string): unknown {
+    return this.tiles.get(tileId)?.get(key);
+  }
+
   setProperties(tileId: string, changes: Record<string, unknown>): void {
     this.doc.transact(() => {
       const tile = this.tiles.get(tileId);

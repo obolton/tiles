@@ -12,6 +12,8 @@ export interface TileMarkdownOptions {
   imageUrl?: (imageId: string) => string;
   pageUrl?: (pageId: string) => string;
   tile?: (id: string) => string;
+  /** Renders the mentions, dates and dropdowns of a text tile as links that identify them. */
+  tokens?: boolean;
 }
 
 type Serializer = (tile: Y.Map<unknown>, options: TileMarkdownOptions) => string;
@@ -54,7 +56,7 @@ function childRenderer(options: TileMarkdownOptions): (id: string) => string {
 function renderText(tile: Y.Map<unknown>, options: TileMarkdownOptions): string {
   const content = tile.get("content");
   return content instanceof Y.XmlFragment
-    ? fragmentToMarkdown(content, { tile: childRenderer(options) })
+    ? fragmentToMarkdown(content, { tile: childRenderer(options), tokens: options.tokens })
     : "";
 }
 

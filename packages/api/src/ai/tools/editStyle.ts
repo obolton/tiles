@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CommonTileSchema, CoordinatesSchema, IdSchema } from "./schema";
+import { readableTextColor } from "@/utils/colors";
 import type { FunctionToolOptions, ToolContext } from "./types";
 
 const EditStyleSchema = z.strictObject({
@@ -15,11 +16,23 @@ async function editStyle(
   { session, resolveArtifactId }: ToolContext,
 ) {
   const { id, ...fields } = args;
+  const tileId = resolveArtifactId(id);
   const changes: Record<string, unknown> = Object.fromEntries(
     Object.entries(fields).filter(([, value]) => value !== null),
   );
 
-  session.setProperties(resolveArtifactId(id), changes);
+  // Text would keep the color of the page's theme, which may not be readable on the background
+  if (fields.background && !fields.textColor && !session.getProperty(tileId, "textColor")) {
+    const { background } = fields;
+    const colors =
+      background.type === "color" ? [background.color] : [background.colorA, background.colorB];
+    const textColor = readableTextColor(colors);
+    if (textColor) {
+      changes.textColor = textColor;
+    }
+  }
+
+  session.setProperties(tileId, changes);
 }
 
 export const EDIT_STYLE_TOOL: FunctionToolOptions<typeof EditStyleSchema> = {

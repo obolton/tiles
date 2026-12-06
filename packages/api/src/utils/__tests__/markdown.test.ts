@@ -7,6 +7,13 @@ async function getEvents(input: string[]) {
   return output;
 }
 
+/** The events as one string, which shows any that are not text. */
+function textOf(events: unknown[]): string {
+  return events
+    .map((event) => (typeof event === "string" ? event : JSON.stringify(event)))
+    .join("");
+}
+
 describe("transformMarkdown", () => {
   test("generates a stream of events", async () => {
     const output = await getEvents(["hello ", "world"]);
@@ -523,6 +530,331 @@ describe("transformMarkdown", () => {
         "line1",
         "\nline2",
       ]);
+    });
+  });
+
+  describe("the start of a line", () => {
+    test.each([
+      [
+        ["Kickoff", " - intro"],
+        ["Kickoff", " - intro"],
+      ],
+      [
+        ["I think ", "- maybe so"],
+        ["I think ", "- maybe so"],
+      ],
+      [
+        ["See ", "# heading"],
+        ["See ", "# heading"],
+      ],
+      [
+        ["Step ", "1. first"],
+        ["Step ", "1. first"],
+      ],
+    ])("reads block syntax in the middle of a line as text: %j", async (input, expected) => {
+      expect(await getEvents(input)).toEqual(expected);
+    });
+
+    test("reads a list marker after formatting as text", async () => {
+      const output = await getEvents(["**Note** - something\n"]);
+      expect(output).toEqual([{ bold: true }, "Note", { bold: false }, " - something"]);
+    });
+
+    test("ends a heading at the end of its line", async () => {
+      const output = await getEvents(["## Day 1\nArrive and settle in\n"]);
+      expect(output).toEqual([
+        { type: "heading", level: 2 },
+        "Day 1",
+        { type: "paragraph" },
+        "Arrive and settle in",
+      ]);
+    });
+  });
+
+  describe("formatting", () => {
+    test("supports ~~strikethrough~~ syntax", async () => {
+      const output = await getEvents(["a ~~gone~~ b"]);
+      expect(output).toEqual([
+        "a ",
+        { strikethrough: true },
+        "gone",
+        { strikethrough: false },
+        " b",
+      ]);
+    });
+
+    test.each([
+      ["mark", "highlight"],
+      ["u", "underline"],
+      ["sup", "superscript"],
+      ["sub", "subscript"],
+    ])("supports <%s> tags", async (tag, mark) => {
+      const output = await getEvents([`a <${tag}>b</${tag}> c`]);
+      expect(output).toEqual(["a ", { [mark]: true }, "b", { [mark]: false }, " c"]);
+    });
+
+    test("supports tags split over multiple chunks", async () => {
+      const output = await getEvents(["a <ma", "rk>b</", "mark>"]);
+      expect(output).toEqual(["a ", { highlight: true }, "b", { highlight: false }]);
+    });
+
+    test("reads other tags as text", async () => {
+      const output = await getEvents(["a <b>c</b>"]);
+      expect(output).toEqual(["a <b>c</b>"]);
+    });
+
+    test("supports `code` spans, without reading their text as Markdown", async () => {
+      const output = await getEvents(["run `npm *install*` now"]);
+      expect(output).toEqual(["run ", { code: true }, "npm *install*", { code: false }, " now"]);
+    });
+
+    test("supports code spans fenced with several backticks", async () => {
+      const output = await getEvents(["a ``` `tick ``` b"]);
+      expect(output).toEqual(["a ", { code: true }, "`tick", { code: false }, " b"]);
+    });
+
+    test("supports a code span split over multiple chunks", async () => {
+      const output = await getEvents(["a `co", "de` b"]);
+      expect(output).toEqual(["a ", { code: true }, "code", { code: false }, " b"]);
+    });
+
+    test("reads an unclosed code span as text", async () => {
+      const output = await getEvents(["a `b\n\nc"]);
+      expect(output).toEqual(["a `b", { type: "paragraph" }, "c"]);
+    });
+
+    test("supports bold that starts with punctuation or an emoji", async () => {
+      const output = await getEvents(["**🎯 Goals** and **[x]**"]);
+      expect(output).toEqual([
+        { bold: true },
+        "🎯 Goals",
+        { bold: false },
+        " and ",
+        { bold: true },
+        "[x]",
+        { bold: false },
+      ]);
+    });
+
+    test("reads underscores inside a word as text", async () => {
+      const output = await getEvents(["snake_case_name and _it_"]);
+      expect(output).toEqual(["snake_case_name and ", { italic: true }, "it", { italic: false }]);
+    });
+
+    test("ends formatting that is still open at the end of a block", async () => {
+      const output = await getEvents(["*unclosed\n\nnext"]);
+      expect(output).toEqual([
+        { italic: true },
+        "unclosed",
+        { italic: false },
+        { type: "paragraph" },
+        "next",
+      ]);
+    });
+  });
+
+  describe("escapes", () => {
+    test("reads an escaped character as text", async () => {
+      const output = await getEvents(["5 \\* 3 \\* 2"]);
+      expect(textOf(output)).toBe("5 * 3 * 2");
+    });
+
+    test("reads escaped block syntax as text", async () => {
+      const output = await getEvents(["\\- not a list\n1\\. not ordered\n\\# not a heading"]);
+      expect(textOf(output)).toBe("- not a list 1. not ordered # not a heading");
+    });
+
+    test("supports an escape split over two chunks", async () => {
+      const output = await getEvents(["a \\", "[b\\]"]);
+      expect(textOf(output)).toBe("a [b]");
+    });
+
+    test("keeps a backslash that escapes nothing", async () => {
+      const output = await getEvents(["C:\\temp"]);
+      expect(textOf(output)).toBe("C:\\temp");
+    });
+  });
+
+  describe("links", () => {
+    test("supports [text](url) syntax", async () => {
+      const output = await getEvents(["See the [discovery doc](https://example.com) first"]);
+      expect(output).toEqual([
+        "See the ",
+        { link: "https://example.com" },
+        "discovery doc",
+        { link: null },
+        " first",
+      ]);
+    });
+
+    test("supports a link split over multiple chunks, with formatted text", async () => {
+      const output = await getEvents(["See [the **d", "oc**](https://exa", "mple.com)."]);
+      expect(output).toEqual([
+        "See ",
+        { link: "https://example.com" },
+        "the ",
+        { bold: true },
+        "doc",
+        { bold: false },
+        { link: null },
+        ".",
+      ]);
+    });
+
+    test("supports destinations in angle brackets and with parentheses", async () => {
+      const output = await getEvents([
+        "[a](<https://example.com/a b>) [b](https://example.com/b_(c)) [d](https://example.com/\\(e\\))",
+      ]);
+      expect(output).toEqual([
+        { link: "https://example.com/a b" },
+        "a",
+        { link: null },
+        " ",
+        { link: "https://example.com/b_(c)" },
+        "b",
+        { link: null },
+        " ",
+        { link: "https://example.com/(e)" },
+        "d",
+        { link: null },
+      ]);
+    });
+
+    test("keeps the space of a line break before a link", async () => {
+      const output = await getEvents(["see\n[this](https://example.com)"]);
+      expect(output).toEqual(["see", " ", { link: "https://example.com" }, "this", { link: null }]);
+    });
+
+    test.each(["javascript:alert(1)", "data:text/html,x", "/relative", "#anchor"])(
+      "writes only the text of a link to %s",
+      async (href) => {
+        const output = await getEvents([`a [b](${href}) c`]);
+        expect(textOf(output)).toBe("a b c");
+      },
+    );
+
+    test("reads brackets that are not a link as text", async () => {
+      const output = await getEvents(["[not a link] and [a](b\n"]);
+      expect(output).toEqual(["[not a link] and [a](b"]);
+    });
+
+    test("reads an unfinished link at the end of the stream as text", async () => {
+      const output = await getEvents(["see [this](https://exam"]);
+      expect(output).toEqual(["see [this](https://exam"]);
+    });
+  });
+
+  describe("inline nodes", () => {
+    test("reads a mention link as a mention", async () => {
+      const output = await getEvents(["Ask [@Maya \\[PM\\]](<mention:user 1>) today"]);
+      expect(output).toEqual([
+        "Ask ",
+        { type: "mention", userId: "user 1", displayName: "Maya [PM]" },
+        " today",
+      ]);
+    });
+
+    test("reads a date link as a date", async () => {
+      const output = await getEvents([
+        "On [17 Nov](date:2026-11-17) at [x](date:2026-11-17T09:30:00.000Z)",
+      ]);
+      expect(output).toEqual([
+        "On ",
+        { type: "date", value: "2026-11-17" },
+        " at ",
+        { type: "date", value: "2026-11-17T09:30:00.000Z" },
+      ]);
+    });
+
+    test("reads a dropdown link as a dropdown", async () => {
+      const output = await getEvents(["[In progress](dropdown:status)"]);
+      expect(output).toEqual([{ type: "dropdown", dropdownType: "status", value: "In progress" }]);
+    });
+
+    test("writes only the text of a date link without a date", async () => {
+      const output = await getEvents(["On [Tuesday](date:tuesday)"]);
+      expect(textOf(output)).toBe("On Tuesday");
+    });
+
+    test("supports an inline node split over multiple chunks", async () => {
+      const output = await getEvents(["Ask [@Ma", "ya](mention:", "u1)"]);
+      expect(output).toEqual(["Ask ", { type: "mention", userId: "u1", displayName: "Maya" }]);
+    });
+  });
+
+  describe("check list item", () => {
+    test("supports - [ ] and - [x] syntax", async () => {
+      const output = await getEvents(["- [x] Book the venue\n- [ ] Send the invites\n"]);
+      expect(output).toEqual([
+        { type: "listitem", listType: "check", depth: 0, checked: true },
+        "Book the venue",
+        { type: "listitem", listType: "check", depth: 0, checked: false },
+        "Send the invites",
+      ]);
+    });
+
+    test("supports items split over multiple chunks", async () => {
+      const output = await getEvents(["- [", "x] Book\n", "- [ ", "] Send\n"]);
+      expect(output).toEqual([
+        { type: "listitem", listType: "check", depth: 0, checked: true },
+        "Book",
+        { type: "listitem", listType: "check", depth: 0, checked: false },
+        "Send",
+      ]);
+    });
+
+    test("supports nested and empty items", async () => {
+      const output = await getEvents(["- [ ] Parent\n  - [X] Child\n- [ ]"]);
+      expect(output).toEqual([
+        { type: "listitem", listType: "check", depth: 0, checked: false },
+        "Parent",
+        { type: "listitem", listType: "check", depth: 1, checked: true },
+        "Child",
+        { type: "listitem", listType: "check", depth: 0, checked: false },
+      ]);
+    });
+
+    test("reads a list item that starts with a link as an unordered item", async () => {
+      const output = await getEvents(["- [docs](https://example.com)\n"]);
+      expect(output).toEqual([
+        { type: "listitem", listType: "unordered", depth: 0 },
+        { link: "https://example.com" },
+        "docs",
+        { link: null },
+      ]);
+    });
+  });
+
+  describe("quotes", () => {
+    test("marks the blocks of a quote", async () => {
+      const output = await getEvents(["> quoted **text**\n> more\n>\n> - item\n\nafter"]);
+      expect(output).toEqual([
+        { type: "paragraph", quote: true },
+        "quoted ",
+        { bold: true },
+        "text",
+        { bold: false },
+        " more",
+        { type: "listitem", listType: "unordered", depth: 0, quote: true },
+        "item",
+        { type: "paragraph" },
+        "after",
+      ]);
+    });
+
+    test("starts a quote after a paragraph without a blank line", async () => {
+      const output = await getEvents(["before\n> quoted"]);
+      expect(output).toEqual(["before", { type: "paragraph", quote: true }, "quoted"]);
+    });
+
+    test("supports a quote marker split over two chunks", async () => {
+      const output = await getEvents([">", " quoted"]);
+      expect(output).toEqual([{ type: "paragraph", quote: true }, "quoted"]);
+    });
+
+    test("still reads block markers", async () => {
+      const output = await getEvents([">", ">>", "@ 2\n", "text"]);
+      expect(output).toEqual([{ destination: 2, mode: "selection" }, "text"]);
     });
   });
 });

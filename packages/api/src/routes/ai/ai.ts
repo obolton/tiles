@@ -1,24 +1,33 @@
 import { streamText, type ModelMessage, type TextStreamPart, type ToolSet } from "ai";
 import { TEXT_PROVIDER_OPTIONS } from "@/ai/constants";
 import { TEXT_MODEL } from "@/ai/models";
-import { transformMarkdown, type RichTextFormat, type RichTextNode } from "@/utils/markdown";
+import { transformMarkdown } from "@/utils/markdown";
 import { generateImageFromPrompt } from "@/ai/tools/images";
 import { createTools } from "@/ai/tools/tools";
 import { resolveTileContents, type TileContent } from "@/ai/tileContent";
 import { buildContextIds, formatTileContext } from "@/ai/context/format";
+import { buildInstructions, replaceRefused, selectionMessage } from "@/ai/prompt";
+import {
+  getKnownInlineNodes,
+  getSelectedText,
+  type KnownInlineNodes,
+  type SelectedText,
+} from "@/ai/selection";
 import { hocuspocus } from "@/collaboration/instance";
 import { docName } from "@/collaboration/server";
 import { DocWriter } from "@/collaboration/DocWriter";
 import { BODY_ID, getBody } from "doc/body";
-import { YXmlStreamWriter } from "doc/richText/writer";
+import { isInlineNode } from "doc/richText/events";
 import { decodeSelection, type SelectionRange } from "doc/richText/selection";
+import type { YXmlStreamWriter } from "doc/richText/writer";
+import type { RichTextBlock, RichTextContent, RichTextFormat } from "doc/richText/events";
 import type { GenerateImageSchema, WriteSchema } from "./schema";
 import type { PageType } from "@/types/pages";
 import type { ToolContext } from "@/ai/tools/types";
 import type { TileType } from "doc/types/enums";
 import type { AuthenticatedPageProcedureContext } from "@/utils/middleware";
 
-export type MessageEvent = string | RichTextFormat | RichTextNode;
+export type MessageEvent = string | RichTextFormat | RichTextBlock;
 
 export interface Message {
   message: MessageEvent;
@@ -34,11 +43,15 @@ export type WriteEvent = Message | { reference: Reference };
 interface Turn {
   events: () => AsyncGenerator<WriteEvent>;
   result: ReturnType<typeof streamText<ToolSet>>;
+  /** What to tell the model about the writes that were refused, once the events have been read. */
+  corrections: string[];
 }
 
-interface SelectionAnchor {
+export interface SelectionAnchor {
   tileId: string;
   range: SelectionRange;
+  /** The selected text, which the response replaces, or null at a cursor. */
+  selected?: SelectedText | null;
 }
 
 function resolveSelection(selection: WriteSchema["selection"]): SelectionAnchor | null {
@@ -50,87 +63,6 @@ function resolveSelection(selection: WriteSchema["selection"]): SelectionAnchor 
 }
 
 const MAX_TURNS = 12;
-const PROMPT = `You are a tool for creating and editing interactive documents. Use tool calls and block markers to create and edit document content. Any text outside of block markers will be shown as a message to the user in a chat interface (not inserted into the document). You may include a brief conversational response when appropriate, especially to acknowledge the user's request, explain what you did, or ask clarifying questions.
-
-- The document is laid out as blocks with varying sizes.
-- Large blocks span the whole document, while other blocks may appear side-by-side.
-- Blocks will be inserted into the document in the order they are created.
-- Supported block types: text, image, map, table, chart, link, section
-
-# Creating Content
-
-Use any available tools as appropriate. You do not need to ask permission first.
-
-## Text
-
-Use the "create_text" tool to create text blocks. To provide content for a text block, use this syntax in your response:
-
->>> id
-...content...
-<<<
-
-where "id" is the value returned by the tool. Use Markdown for formatting (bold, italics, headings, lists). Example:
-
->>> 0
-# Heading
-
-Some **text**
-
-- List item 1
-- List item 2
-<<<
-
-## Images
-
-Use "create_image" to generate an image from a text prompt; it is inserted as an image block. To place it inside a section or on a map, pass the section or map ID as "parentId" (and "coordinates" for a map pin).
-
-## Links
-
-Use "create_link" to create link cards for URLs.
-
-## Sections
-
-Use "create_section" to create a container for grouping related content. After creating a section, pass its ID as the "parentId" parameter to other tools to place content inside it.
-
-## Maps
-
-Use "create_map" to create an interactive map with a style (DEFAULT, SATELLITE, WATERCOLOR, or MONOCHROME). After creating a map, pass its ID as the "parentId" parameter to other tools and provide "coordinates" (lat/long) to place content as pins on the map. Use real-world geographic coordinates for locations. Use "edit_style" with "coordinates" to reposition existing tiles or to place generated images on the map.
-
-# Editing Existing Text
-
-When content is referenced (shown with IDs like "0", "1"), you can edit text tiles directly using marker syntax. Do NOT call "create_text" for editing - just use the marker with the referenced ID:
-
->>>= 0
-...new content (replaces existing)...
-<<<
-
->>>+ 0
-...content appended to end...
-<<<
-
->>>^ 0
-...content prepended to start...
-<<<
-
-Choose the appropriate mode based on the user's request:
-- "make this shorter", "rewrite this" → replace (>>>=)
-- "add more details", "continue" → append (>>>+)
-- "add an introduction" → prepend (>>>^)
-
-# Deleting Content
-
-Use "delete_tiles" to remove one or more tiles from the document when the user asks to delete or remove content.
-
-# Styling
-
-Use the "edit_style" tool to style any block after creating it. Unless directed, style blocks to make the document engaging and colorful. You may use emojis in text content.
-`;
-
-const DOCUMENT_PROMPT = `${PROMPT}
-# Document pages
-
-This page is a document whose body is block 0. Write text into the body with the marker syntax; tiles you create are embedded in it in order.
-`;
 
 export async function generateImage({ prompt }: GenerateImageSchema) {
   return generateImageFromPrompt(prompt);
@@ -142,6 +74,7 @@ interface InputOptions {
   contextTiles: TileContent[];
   history?: WriteSchema["history"];
   selectionRef: number | null;
+  selected?: SelectedText | null;
   pageType: PageType;
 }
 
@@ -151,33 +84,36 @@ export interface ModelInput {
 }
 
 /**
- * Assembles the model input: system instructions (with an optional
- * selection-insert instruction), referenced tile content, chat history and the
- * user's prompt.
+ * Assembles the model input: system instructions (with those for a request made at a selection),
+ * referenced tile content, the selected text, chat history and the user's prompt.
  */
-function buildInput({
+export function buildInput({
   prompt,
   contextText,
   contextTiles,
   history,
   selectionRef,
+  selected = null,
   pageType,
 }: InputOptions): ModelInput {
-  const base = pageType === "DOCUMENT" ? DOCUMENT_PROMPT : PROMPT;
-  const instructions =
+  const instructions = buildInstructions(
+    pageType,
     selectionRef === null
-      ? base
-      : `${base}\nThe user's selection is in block ${selectionRef}. Insert your response at the selection (replacing any selected text) using the marker:\n\n>>>@ ${selectionRef}\n...content...\n<<<`;
+      ? null
+      : { ref: selectionRef, replaces: selected !== null, inline: selected?.inline ?? false },
+  );
 
   const messages: ModelMessage[] = [];
-
-  if (contextText) {
-    messages.push({ role: "user", content: contextText });
-  }
 
   const tileContext = formatTileContext(contextTiles);
   if (tileContext) {
     messages.push({ role: "user", content: tileContext });
+  }
+
+  // The client's plain text stands in for a selection that could not be read from the document
+  const selection = selected?.markdown ?? contextText;
+  if (selection) {
+    messages.push({ role: "user", content: selectionMessage(selection, selectionRef) });
   }
 
   messages.push(...(history ?? []));
@@ -204,7 +140,7 @@ export async function* write(
   ctx: AuthenticatedPageProcedureContext,
   signal?: AbortSignal,
 ): AsyncIterable<WriteEvent> {
-  const anchor = resolveSelection(selection);
+  const resolved = resolveSelection(selection);
 
   const connection = await hocuspocus.openDirectConnection(docName(pageId), {
     userId: ctx.userId,
@@ -224,12 +160,16 @@ export async function* write(
     for (const id of context?.tileIds ?? []) {
       contextIds.add(id);
     }
-    if (anchor) {
-      contextIds.add(anchor.tileId);
+    if (resolved) {
+      contextIds.add(resolved.tileId);
     }
     const contextTiles = resolveTileContents(document, [...contextIds], body);
     const artifactIds = buildContextIds(contextTiles);
 
+    const anchor = resolved && {
+      ...resolved,
+      selected: getSelectedText(document, resolved.tileId, resolved.range),
+    };
     const selectionRef = anchor ? resolveSelectionRef(anchor, artifactIds) : null;
     const input = buildInput({
       prompt,
@@ -237,6 +177,7 @@ export async function* write(
       contextTiles,
       history,
       selectionRef,
+      selected: anchor?.selected,
       pageType: ctx.pageType,
     });
 
@@ -257,17 +198,35 @@ export async function* write(
       },
     };
 
+    const known = getKnownInlineNodes(document);
     let turn = 0;
+    let corrected = false;
 
     // oxlint-disable-next-line no-unmodified-loop-condition
     while (turn < MAX_TURNS && !signal?.aborted) {
-      const { events, result } = streamTurn(input, toolContext, artifactIds, anchor, signal);
+      const { events, result, corrections } = streamTurn(
+        input,
+        toolContext,
+        artifactIds,
+        anchor,
+        signal,
+        known,
+      );
       yield* events();
       // Result promises reject once the signal has aborted, so check it first.
-      if (signal?.aborted || (await result.finishReason) !== "tool-calls") {
+      if (signal?.aborted) {
+        break;
+      }
+      // A refused write is explained to the model once, so that it can write what was asked for
+      const retry = corrections.length > 0 && !corrected;
+      if ((await result.finishReason) !== "tool-calls" && !retry) {
         break;
       }
       input.messages.push(...(await result.responseMessages));
+      if (retry) {
+        input.messages.push({ role: "user", content: corrections.join("\n") });
+        corrected = true;
+      }
       turn++;
     }
   } finally {
@@ -275,14 +234,50 @@ export async function* write(
   }
 }
 
+/** A mention, date or dropdown that the document does not already have is written as plain text. */
+function resolveInlineNodes(event: RichTextContent, known: KnownInlineNodes): RichTextContent {
+  if (typeof event === "string" || !("type" in event)) {
+    return event;
+  }
+  if (event.type === "mention") {
+    const displayName = known.mentions.get(event.userId);
+    return displayName === undefined ? `@${event.displayName}` : { ...event, displayName };
+  }
+  if (event.type === "date") {
+    // The stored value is an instant, which only the document has
+    const date = known.dates.get(event.value);
+    return date ? { type: "date", ...date } : event.value;
+  }
+  if (event.type === "dropdown" && !known.dropdownTypes.has(event.dropdownType)) {
+    return event.value;
+  }
+  return event;
+}
+
+/** Chat messages are plain rich text, without the inline nodes of a document. */
+function toMessage(event: RichTextContent): MessageEvent {
+  if (typeof event === "string" || !("type" in event) || !isInlineNode(event)) {
+    return event;
+  }
+  return event.type === "mention" ? `@${event.displayName}` : event.value;
+}
+
+const NO_INLINE_NODES: KnownInlineNodes = {
+  mentions: new Map(),
+  dates: new Map(),
+  dropdownTypes: new Set(),
+};
+
 export function streamTurn(
   { instructions, messages }: ModelInput,
   toolContext: ToolContext,
   artifactIds: string[],
   anchor: SelectionAnchor | null,
   signal?: AbortSignal,
+  known: KnownInlineNodes = NO_INLINE_NODES,
 ): Turn {
   const references: Reference[] = [];
+  const corrections: string[] = [];
 
   const tools = createTools(toolContext, ({ tileId, type }) => {
     const existing = artifactIds.indexOf(tileId);
@@ -329,22 +324,29 @@ export function streamTurn(
 
   async function* events() {
     let writer: YXmlStreamWriter | null = null;
+    let refused = false;
 
     for await (const textEvent of text) {
       if (typeof textEvent === "object" && "destination" in textEvent) {
-        if (textEvent.destination === null) {
-          writer = null;
-        } else {
+        writer = null;
+        refused = false;
+        if (textEvent.destination !== null) {
           const tileId = toolContext.resolveArtifactId(textEvent.destination);
           const mode = textEvent.mode ?? "insert";
-          const range =
-            mode === "selection" && tileId === anchor?.tileId ? anchor.range : undefined;
-          writer = toolContext.session.streamText(tileId, mode, range);
+          const selection = tileId === anchor?.tileId ? anchor : null;
+          if (mode === "replace" && selection?.selected) {
+            // Replacing the whole block would discard everything outside the selection
+            refused = true;
+            corrections.push(replaceRefused(textEvent.destination));
+          } else {
+            const range = mode === "selection" ? selection?.range : undefined;
+            writer = toolContext.session.streamText(tileId, mode, range);
+          }
         }
       } else if (writer) {
-        writer.apply(textEvent);
-      } else {
-        yield { message: textEvent };
+        writer.apply(resolveInlineNodes(textEvent, known));
+      } else if (!refused) {
+        yield { message: toMessage(textEvent) };
       }
     }
     for (const reference of references) {
@@ -352,5 +354,5 @@ export function streamTurn(
     }
   }
 
-  return { events, result };
+  return { events, result, corrections };
 }

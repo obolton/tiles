@@ -24,6 +24,17 @@ const MARKS: Mark[] = [
 
 const MARK_FORMATS = MARKS.reduce((mask, mark) => mask | mark.format, TextFormat.NONE);
 
+export interface InlineMarkdownOptions {
+  /**
+   * Renders mentions, dates and dropdowns as links that carry what identifies them, so that
+   * Markdown which copies one can be read back as the same node.
+   */
+  tokens?: boolean;
+}
+
+/** The link schemes that stand for an inline node rather than a destination. */
+export const TOKEN_SCHEMES = { mention: "mention:", date: "date:", dropdown: "dropdown:" } as const;
+
 interface Run {
   text: string;
   format: number;
@@ -43,8 +54,8 @@ const EDGES = /^(\s*)(.*?)(\s*)$/s;
  * change. Whitespace at the edge of a run stays outside the delimiters that open or close there,
  * as CommonMark requires, and inside the marks its neighbours share.
  */
-export function inlineToMarkdown(nodes: InlineNode[]): string {
-  const runs = toRuns(nodes);
+export function inlineToMarkdown(nodes: InlineNode[], options: InlineMarkdownOptions = {}): string {
+  const runs = toRuns(nodes, options);
   let output = "";
   let open = TextFormat.NONE;
   let lineStart = true;
@@ -142,7 +153,7 @@ function nextFormat(runs: Run[], index: number): number {
   return TextFormat.NONE;
 }
 
-function toRuns(nodes: InlineNode[]): Run[] {
+function toRuns(nodes: InlineNode[], { tokens = false }: InlineMarkdownOptions): Run[] {
   const runs: Run[] = [];
   const push = (run: Run) => {
     const last = runs.at(-1);
@@ -161,11 +172,25 @@ function toRuns(nodes: InlineNode[]): Run[] {
         }
         break;
       case "date":
+        push(
+          tokens
+            ? tokenRun(node.value, TOKEN_SCHEMES.date + node.value, node.format)
+            : textRun(node.value, node.format),
+        );
+        break;
       case "dropdown":
-        push(textRun(node.value, node.format));
+        push(
+          tokens
+            ? tokenRun(node.value, TOKEN_SCHEMES.dropdown + node.dropdownType, node.format)
+            : textRun(node.value, node.format),
+        );
         break;
       case "mention":
-        push(textRun(`@${node.displayName}`, node.format));
+        push(
+          tokens
+            ? tokenRun(`@${node.displayName}`, TOKEN_SCHEMES.mention + node.userId, node.format)
+            : textRun(`@${node.displayName}`, node.format),
+        );
         break;
       case "link":
         push({ text: renderLink(node), format: TextFormat.NONE, code: false, raw: true });
@@ -181,6 +206,15 @@ function textRun(text: string, format: number): Run {
     format: format & MARK_FORMATS,
     code: (format & TextFormat.CODE) !== 0,
     raw: false,
+  };
+}
+
+function tokenRun(text: string, href: string, format: number): Run {
+  return {
+    text: `[${escapeText(text)}](${destination(href)})`,
+    format: format & MARK_FORMATS,
+    code: false,
+    raw: true,
   };
 }
 

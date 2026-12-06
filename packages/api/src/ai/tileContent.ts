@@ -15,6 +15,7 @@ export interface TileContent {
 /**
  * Resolves tile IDs to their content from a Y.Doc. Sections expand to their children and
  * {@link BODY_ID} to the document body, whose embedded tiles are inlined with their own IDs.
+ * Mentions, dates and dropdowns are links that identify them, so that the model can keep them.
  */
 export function resolveTileContents(
   doc: Y.Doc,
@@ -36,7 +37,7 @@ export function resolveTileContents(
         .filter((content) => content.length > 0)
         .join("\n\n");
     }
-    const content = tileToMarkdown(tile, { tiles });
+    const content = tileToMarkdown(tile, { tiles, tokens: true });
     const header = `[${refs.get(id)}] (${String(tile.get("type"))}${content ? "" : ", empty"})`;
     return content ? `${header}\n${content}` : header;
   };
@@ -46,12 +47,12 @@ export function resolveTileContents(
       return {
         id,
         type: "TEXT",
-        content: body ? fragmentToMarkdown(body, { tile: describe }) : "",
+        content: body ? fragmentToMarkdown(body, { tile: describe, tokens: true }) : "",
       };
     }
     const tile = tiles.get(id);
     const type = tile?.get("type") as TileType;
-    return { id, type, content: tile ? tileToMarkdown(tile, { tiles }) : "" };
+    return { id, type, content: tile ? tileToMarkdown(tile, { tiles, tokens: true }) : "" };
   });
 }
 

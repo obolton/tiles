@@ -1,15 +1,36 @@
+import { MARKS } from "doc/richText/events";
 import type { MessageEvent } from "./types";
-import type { RichTextFormat, RichTextNode } from "doc/richText/events";
+import type { Mark, RichTextBlock, RichTextFormat } from "doc/richText/events";
+
+type ListType = Extract<RichTextBlock, { type: "listitem" }>["listType"];
+
+/** The element for each mark, innermost first. */
+const MARK_TAGS: [Mark, keyof HTMLElementTagNameMap][] = [
+  ["code", "code"],
+  ["subscript", "sub"],
+  ["superscript", "sup"],
+  ["highlight", "mark"],
+  ["underline", "u"],
+  ["strikethrough", "del"],
+  ["italic", "em"],
+  ["bold", "strong"],
+];
+
+const LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:", "tel:"]);
 
 function isListElement(el: Element | null): el is HTMLUListElement | HTMLOListElement {
   return el?.tagName === "UL" || el?.tagName === "OL";
 }
 
+function isSafeLink(href: string): boolean {
+  return URL.canParse(href) && LINK_PROTOCOLS.has(new URL(href).protocol);
+}
+
 export default class StreamRenderer {
   readonly container: HTMLElement;
   private currentBlock: HTMLElement | null = null;
-  private bold = false;
-  private italic = false;
+  private link: HTMLAnchorElement | null = null;
+  private readonly marks = new Set<Mark>();
 
   constructor() {
     this.container = document.createElement("div");
@@ -30,25 +51,23 @@ export default class StreamRenderer {
     if (!this.currentBlock) {
       this.appendParagraph();
     }
-    this.currentBlock!.appendChild(this.createFormattedNode(text));
+    (this.link ?? this.currentBlock!).appendChild(this.createFormattedNode(text));
   }
 
   private createFormattedNode(text: string): Node {
     let node: Node = document.createTextNode(text);
-    if (this.italic) {
-      const em = document.createElement("em");
-      em.appendChild(node);
-      node = em;
-    }
-    if (this.bold) {
-      const strong = document.createElement("strong");
-      strong.appendChild(node);
-      node = strong;
+    for (const [mark, tag] of MARK_TAGS) {
+      if (this.marks.has(mark)) {
+        const element = document.createElement(tag);
+        element.appendChild(node);
+        node = element;
+      }
     }
     return node;
   }
 
-  private appendNode(node: RichTextNode): void {
+  private appendNode(node: RichTextBlock): void {
+    this.link = null;
     switch (node.type) {
       case "paragraph":
         this.appendParagraph();
@@ -69,12 +88,33 @@ export default class StreamRenderer {
   }
 
   private applyFormat(format: RichTextFormat): void {
-    if (format.bold !== undefined) {
-      this.bold = format.bold;
+    for (const mark of MARKS) {
+      const value = format[mark];
+      if (value === true) {
+        this.marks.add(mark);
+      } else if (value === false) {
+        this.marks.delete(mark);
+      }
     }
-    if (format.italic !== undefined) {
-      this.italic = format.italic;
+    if (typeof format.link === "string") {
+      this.openLink(format.link);
+    } else if (format.link === null) {
+      this.link = null;
     }
+  }
+
+  private openLink(href: string): void {
+    if (!isSafeLink(href)) {
+      return;
+    }
+    if (!this.currentBlock) {
+      this.appendParagraph();
+    }
+    this.link = document.createElement("a");
+    this.link.href = href;
+    this.link.target = "_blank";
+    this.link.rel = "noopener noreferrer";
+    this.currentBlock!.appendChild(this.link);
   }
 
   private appendParagraph(): void {
@@ -88,7 +128,7 @@ export default class StreamRenderer {
     this.container.appendChild(this.currentBlock);
   }
 
-  private appendListItem(listType: "ordered" | "unordered", depth: number): void {
+  private appendListItem(listType: ListType, depth: number): void {
     const tag = listType === "ordered" ? "ol" : "ul";
     const activeList = this.getActiveList();
 

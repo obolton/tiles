@@ -25,7 +25,7 @@ async function createSectionTile(
 export const CREATE_SECTION_TOOL: FunctionToolOptions<typeof CreateSectionSchema> = {
   name: "create_section",
   description:
-    "Creates a section container for grouping related content. After creating a section, use its ID as the sectionId parameter in other tools to add content inside it.",
+    "Creates a section: a container that lays out other tiles together. After creating a section, pass its ID as the parentId parameter of other tools to add content inside it. A section is not needed in order to write text.",
   schema: CreateSectionSchema,
   function: createSectionTile,
 };
