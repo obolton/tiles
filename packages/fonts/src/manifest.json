@@ -88,7 +88,7 @@
     },
     "ibm-plex-mono": {
       "family": "IBM Plex Mono",
-      "version": "v20",
+      "version": "v23",
       "files": [
         {
           "weight": 400,
